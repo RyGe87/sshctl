@@ -16,6 +16,8 @@
   really take, so the borders stay straight.
 - A word that ends exactly at the edge stays on its row instead of moving to
   the next, and wrapping measures cells, so wide text stays inside its box.
+- The macOS binaries are no longer notarized by Apple; the README says what that
+  means for a download. Checksums and build attestations stay.
 
 ## 0.4.0 — 2026-08-01
 

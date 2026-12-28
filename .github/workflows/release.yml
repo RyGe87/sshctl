@@ -17,9 +17,10 @@ jobs:
   macos:
     runs-on: macos-latest
     env:
-      # Signing needs the secrets below; without them the plain build still
-      # succeeds and ships unsigned.
-      HAVE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      # Signing and notarizing need the secrets below and a paid Apple
+      # membership. Without the repository variable NOTARIZE set to `true`
+      # the plain build ships, and the README says what that means.
+      HAVE_SIGNING: ${{ vars.NOTARIZE == 'true' && secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
