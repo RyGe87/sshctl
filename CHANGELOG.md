@@ -9,6 +9,10 @@
 - In the terminal UI, keys after a broken-off escape sequence or a stray byte
   are no longer lost or read as letters, and F1 to F5 on the bare Linux console
   no longer type A to E.
+- Control characters in a config or in what ssh answers are drawn (`␛`, `␍`)
+  instead of sent to the terminal, and so are the characters that turn the
+  reading direction (as `�`). Wide characters and accents take the cells they
+  really take, so the borders stay straight.
 
 ## 0.4.0 — 2026-08-01
 

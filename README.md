@@ -292,7 +292,8 @@ belongs to which host), `known` (the ledger), `pattern` (Host patterns),
 `catalog` (the settings you can pick), `proxy` (jump chains), `effective`
 (`ssh -G` + provenance) and `doctor`. `src/main.rs` is the CLI;
 `src/bin/sshctl-tui/` is the terminal UI, with its own terminal layer in
-`term.rs` — raw mode, keys and cells, no crates. No shell knows anything
+`term.rs` — raw mode, keys and cells, no crates — and how wide a character
+draws in `width.rs`. No shell knows anything
 about ssh of its own, so the two cannot drift apart.
 
 ```text

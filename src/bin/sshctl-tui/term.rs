@@ -237,8 +237,10 @@ impl Layout {
         }
     }
 
-    /// Fixed lengths first; whatever remains is shared by the `Min`s, each
-    /// getting at least its minimum and an equal slice of the surplus.
+    /// Every part gets what it asks for, and whatever remains is shared by the
+    /// `Min`s in equal slices. When the area is too small for all of them the
+    /// parts are served in order: a `Min` keeps its minimum and the parts after
+    /// it, fixed lengths included, make do with what is left.
     pub fn split(self, area: Rect) -> Vec<Rect> {
         let total = if self.vertical {
             area.height
@@ -348,12 +350,8 @@ impl Block {
         frame.set(left, bottom, '└', style);
         frame.set(right, bottom, '┘', style);
         if let Some(title) = &self.title {
-            for (x, ch) in (left + 1..).zip(title.chars()) {
-                if x >= right {
-                    break;
-                }
-                frame.set(x, top, ch, style);
-            }
+            let title = title.chars().map(|ch| (ch, style));
+            frame.draw_text(left + 1, top, right, title);
         }
         Rect {
             x: area.x + 1,
@@ -462,13 +460,11 @@ impl Widget for Paragraph<'_> {
                     }
                     rows.extend(wrapped);
                 }
-                None => rows.push(chars.into_iter().take(width).collect()),
+                None => rows.push(chars),
             }
         }
-        for (dy, row) in rows.iter().take(inner.height as usize).enumerate() {
-            for (dx, (ch, style)) in row.iter().take(width).enumerate() {
-                frame.set(inner.x + dx as u16, inner.y + dy as u16, *ch, *style);
-            }
+        for (y, row) in (inner.y..inner.y + inner.height).zip(rows) {
+            frame.draw_text(inner.x, y, inner.x + inner.width, row);
         }
     }
 }
@@ -549,11 +545,15 @@ impl Widget for Clear {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cell {
     ch: char,
+    /// A combining mark that belongs to `ch`: it rides along in the same cell,
+    /// or the whole row shifts.
+    comb: Option<char>,
     style: Style,
 }
 
 const BLANK: Cell = Cell {
     ch: ' ',
+    comb: None,
     style: Style {
         fg: None,
         bg: None,
@@ -581,13 +581,110 @@ impl Frame {
         widget.render(area, self);
     }
 
+    /// Every character on screen passes here, which is why control characters
+    /// stop here: a config and what ssh says are not ours, and an escape sequence
+    /// in one of them must not reach the terminal.
     fn set(&mut self, x: u16, y: u16, ch: char, style: Style) {
         if x >= self.width || y >= self.height {
             return;
         }
-        self.cells[usize::from(y) * usize::from(self.width) + usize::from(x)] = Cell { ch, style };
+        let at = usize::from(y) * usize::from(self.width) + usize::from(x);
+        // Half a wide character cannot be shown: what loses one half to this
+        // cell loses the other as well.
+        if ch != CONTINUATION && x > 0 && self.cells[at].ch == CONTINUATION {
+            self.cells[at - 1].ch = ' ';
+            self.cells[at - 1].comb = None;
+        }
+        if x + 1 < self.width && self.cells[at + 1].ch == CONTINUATION {
+            self.cells[at + 1].ch = ' ';
+        }
+        self.cells[at] = Cell {
+            ch: visible(ch),
+            comb: None,
+            style,
+        };
+    }
+
+    /// Draws text into one row, from `x` up to `end`, honouring how wide each
+    /// character really is. Gives back where the next one would go.
+    ///
+    /// Text is whatever a config holds: a wide character claims the
+    /// cell it spills into, and a mark rides in the cell of the character
+    /// before it — else everything after them, the border included, shifts.
+    fn draw_text(
+        &mut self,
+        x: u16,
+        y: u16,
+        end: u16,
+        text: impl IntoIterator<Item = (char, Style)>,
+    ) -> u16 {
+        let end = end.min(self.width);
+        if y >= self.height {
+            return x;
+        }
+        let mut x = x;
+        // The cell of the last character drawn, for the marks that follow it.
+        let mut last: Option<u16> = None;
+        for (ch, style) in text {
+            let w = crate::width::char_width(ch) as u16;
+            if w > 0 {
+                if x + w > end {
+                    break;
+                }
+                self.set(x, y, ch, style);
+                if w == 2 {
+                    self.set(x + 1, y, CONTINUATION, style);
+                }
+                last = Some(x);
+                x += w;
+                continue;
+            }
+            // A mark with nothing to attach to would be invisible anyway.
+            let Some(at) = last else { continue };
+            let cell = &mut self.cells[usize::from(y) * usize::from(self.width) + usize::from(at)];
+            // They share the cell, so a caret on the mark shows on both.
+            cell.style = cell.style.patched_with(style);
+            // Only the first mark is kept: a cell is one glyph, and names
+            // stacking two accents on one letter are not worth a Vec per cell.
+            // A wide character keeps none: a joiner there would melt two emoji
+            // into one and take back the cells they were given.
+            if x != at + 1 || cell.comb.is_some() {
+                continue;
+            }
+            // The emoji selector widens the symbol before it. At the edge,
+            // where there is no second cell, the symbol stays its narrow self.
+            let widens = ch == '\u{FE0F}';
+            if widens && x == end {
+                continue;
+            }
+            cell.comb = Some(ch);
+            if widens {
+                self.set(x, y, CONTINUATION, style);
+                x += 1;
+            }
+        }
+        x
     }
 }
+
+/// The picture of a control character (`␛` for escape), and any other character
+/// as it is. The C1 range has no pictures and gets the replacement mark, and so
+/// do the characters that turn the reading direction: obeyed, they would show a
+/// name in another order than it has.
+fn visible(ch: char) -> char {
+    match ch {
+        CONTINUATION => ch,
+        '\u{01}'..='\u{1f}' => char::from_u32(0x2400 + ch as u32).unwrap_or('\u{FFFD}'),
+        '\u{7f}' => '␡',
+        '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{FFFD}',
+        _ => ch,
+    }
+}
+
+/// Written into the cell that a double-width character spills into. The
+/// renderer emits nothing for it — the terminal has already moved two columns
+/// for the character itself.
+const CONTINUATION: char = '\0';
 
 // ------------------------------------------------------------- terminal ----
 
@@ -704,11 +801,19 @@ impl DefaultTerminal {
             out.push_str(&format!("\x1b[{};1H", y + 1));
             let mut current: Option<Style> = None;
             for cell in row {
+                // The spill cell of a wide character: the terminal is already
+                // standing where it should be.
+                if cell.ch == CONTINUATION {
+                    continue;
+                }
                 if current != Some(cell.style) {
                     out.push_str(&cell.style.sgr());
                     current = Some(cell.style);
                 }
                 out.push(cell.ch);
+                if let Some(mark) = cell.comb {
+                    out.push(mark);
+                }
             }
             out.push_str("\x1b[0m");
         }
@@ -1262,6 +1367,18 @@ mod tests {
     }
 
     #[test]
+    fn layout_serves_in_order_when_the_area_is_too_small() {
+        let areas = Layout::vertical(vec![Constraint::Min(3), Constraint::Length(1)]).split(Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 3,
+        });
+        assert_eq!(areas[0].height, 3);
+        assert_eq!(areas[1].height, 0);
+    }
+
+    #[test]
     fn layout_never_leaves_the_area() {
         let areas =
             Layout::vertical(vec![Constraint::Length(30), Constraint::Length(30)]).split(Rect {
@@ -1287,5 +1404,133 @@ mod tests {
         assert_eq!(row, "┌T─────────┐");
         assert_eq!(frame.cells[13].ch, 'h');
         assert_eq!(frame.cells[14].ch, 'i');
+    }
+
+    /// Host names land in titles, and not every character is one cell wide: a
+    /// wide one must claim its spill cell and an accent must ride along, or
+    /// everything after them — the border corner included — shifts on screen.
+    #[test]
+    fn wide_and_decomposed_title_characters_occupy_their_real_cells() {
+        let mut frame = Frame {
+            width: 12,
+            height: 3,
+            cells: vec![BLANK; 36],
+        };
+        Block::bordered()
+            .title("漢e\u{0301}x")
+            .render_frame(frame.area(), &mut frame);
+        assert_eq!(frame.cells[1].ch, '漢');
+        assert_eq!(frame.cells[2].ch, CONTINUATION);
+        assert_eq!(frame.cells[3].ch, 'e');
+        assert_eq!(frame.cells[3].comb, Some('\u{0301}'));
+        assert_eq!(frame.cells[4].ch, 'x');
+        assert_eq!(frame.cells[11].ch, '┐');
+    }
+
+    fn blank_frame(width: u16, height: u16) -> Frame {
+        Frame {
+            width,
+            height,
+            cells: vec![BLANK; usize::from(width) * usize::from(height)],
+        }
+    }
+
+    fn row_text(frame: &Frame, y: u16) -> String {
+        let width = usize::from(frame.width);
+        frame.cells[usize::from(y) * width..][..width]
+            .iter()
+            .flat_map(|cell| [Some(cell.ch), cell.comb])
+            .flatten()
+            .filter(|c| *c != CONTINUATION)
+            .collect()
+    }
+
+    /// A config or an ssh error may hold ESC[2J, and a name may hold a character
+    /// that turns the reading direction. On their way to the terminal they must
+    /// be pictures, never the command itself.
+    #[test]
+    fn control_characters_are_shown_and_never_sent() {
+        let hostile = "a\u{1b}[2J\u{7}\r\u{7f}\u{9b}2J\u{202e}é";
+        let shown = "a␛[2J␇␍␡\u{FFFD}2J\u{FFFD}é";
+
+        let mut frame = blank_frame(20, 3);
+        let paragraph = Paragraph::new(Line::from(hostile)).block(Block::bordered().title(hostile));
+        frame.render_widget(paragraph, frame.area());
+        assert_eq!(row_text(&frame, 0), format!("┌{shown}─────┐"));
+        assert_eq!(row_text(&frame, 1), format!("│{shown}     │"));
+
+        for c in (0x01..=0x9f)
+            .chain(0x202a..=0x202e)
+            .chain(0x2066..=0x2069)
+            .filter_map(char::from_u32)
+            .filter(|c| !matches!(c, ' '..='~'))
+        {
+            let mut frame = blank_frame(4, 1);
+            frame.render_widget(Tabs::new(vec![Line::from(format!("a{c}b"))]), frame.area());
+            assert!(!row_text(&frame, 0).contains(c), "U+{:04X}", c as u32);
+        }
+    }
+
+    /// Half a wide character is not a thing a terminal can show: whoever draws
+    /// over one half takes the other half away too, or the row shifts.
+    #[test]
+    fn drawing_over_half_a_wide_character_clears_the_other_half() {
+        let wide = || {
+            let mut frame = blank_frame(6, 1);
+            frame.render_widget(Paragraph::new(Line::from("漢字漢")), frame.area());
+            frame
+        };
+        let mut frame = wide();
+        frame.set(3, 0, 'x', Style::new());
+        assert_eq!(row_text(&frame, 0), "漢 x漢");
+        let mut frame = wide();
+        frame.set(2, 0, 'x', Style::new());
+        assert_eq!(row_text(&frame, 0), "漢x 漢");
+        // A window in the middle, the way every modal arrives.
+        let mut frame = wide();
+        let middle = Rect {
+            x: 1,
+            y: 0,
+            width: 4,
+            height: 1,
+        };
+        frame.render_widget(Clear, middle);
+        frame.render_widget(Paragraph::new(Line::from("字字")), middle);
+        assert_eq!(row_text(&frame, 0), " 字字 ");
+    }
+
+    /// A comment or an alias may hold any text, and the border on its right
+    /// has to stay where it is.
+    #[test]
+    fn paragraph_text_occupies_its_real_cells() {
+        let row = |text: &str| {
+            let mut frame = blank_frame(8, 3);
+            let paragraph = Paragraph::new(Line::from(text)).block(Block::bordered());
+            frame.render_widget(paragraph, frame.area());
+            row_text(&frame, 1)
+        };
+        assert_eq!(row("中文x"), "│中文x │");
+        assert_eq!(row("中文中文"), "│中文中│");
+        assert_eq!(row("a中文中文"), "│a中文 │");
+        assert_eq!(row("cafe\u{301}bar"), "│cafe\u{301}ba│");
+        assert_eq!(row("\u{301}ab"), "│ab    │");
+        assert_eq!(row("✂\u{fe0f}ab"), "│✂\u{fe0f}ab  │");
+        assert_eq!(row("abcde✂\u{fe0f}"), "│abcde✂│");
+    }
+
+    /// A field's caret is a style on one character. On an accent it shows on
+    /// the letter the accent rides on, because that is the cell they share.
+    #[test]
+    fn a_caret_on_an_accent_stays_visible() {
+        let caret = Style::new().add_modifier(Modifier::REVERSED);
+        let line = Line::from(vec![
+            Span::raw("e"),
+            Span::styled("\u{301}", caret),
+            Span::raw("x"),
+        ]);
+        let mut frame = blank_frame(3, 1);
+        frame.render_widget(Paragraph::new(line), frame.area());
+        assert_eq!(frame.cells[0].style, caret);
+        assert_eq!(frame.cells[1].style, Style::new());
     }
 }

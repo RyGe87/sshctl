@@ -11,6 +11,7 @@
 //! its shape proved worth keeping.
 
 mod term;
+mod width;
 
 use sshctl::doctor::{self, Finding, Level};
 use sshctl::effective::{self, Effective, Origin};
@@ -2246,7 +2247,7 @@ fn render_findings(f: &mut Frame, app: &App, area: Rect) {
     let mut rows = 0;
     for x in shown[..end].iter().rev() {
         let subject = format!("{:<14}", x.subject);
-        let indent = 5 + subject.chars().count();
+        let indent = 5 + width::str_width(&subject);
         let chunks = term::wrap_text(&x.message, width.saturating_sub(indent).max(8));
         if rows + chunks.len() > inner && rows > 0 {
             break;
