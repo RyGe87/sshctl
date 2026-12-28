@@ -24,7 +24,7 @@ Prebuilt binaries are on the
 [releases page](https://github.com/RyGe87/sshctl/releases): macOS (universal)
 and Linux (x86_64), each archive holding both shells — `sshctl-tui` and
 `sshctl`. `gh attestation verify <file> --owner RyGe87` proves an archive was
-built from this repository by GitHub's own runners. From 0.5.0 on the macOS
+built from this repository by GitHub's own runners. From 0.5.1 on the macOS
 binaries are not notarized by Apple: Homebrew and cargo do not mind, but macOS
 stops a copy that came through a browser. Verify it first, then run
 `xattr -d com.apple.quarantine sshctl sshctl-tui`. On Windows, the Linux build under

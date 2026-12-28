@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.5.0 — 2026-12-28
+## 0.5.1 — 2026-12-28
+
+The tag v0.5.0 exists, but nothing was released under it.
 
 - An IPv6 address with a port is shown as `[::1]:2222`, not as `::1:2222`.
 - A port in `ProxyJump` that cannot be one (`bastion:99999`) is named by the
