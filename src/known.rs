@@ -661,7 +661,12 @@ pub fn scan(hostname: &str, port: u16) -> Result<Vec<(String, String, String)>, 
         .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
         .collect();
     if lines.is_empty() {
-        return Err(format!("no answer from {hostname}:{port}"));
+        let asked = crate::proxy::Hop {
+            user: None,
+            host: hostname.to_string(),
+            port: Some(port),
+        };
+        return Err(format!("no answer from {}", asked.label()));
     }
     Ok(lines
         .iter()

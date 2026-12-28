@@ -205,18 +205,27 @@ fn check_host(host: &Host, opts: &Options, known_files: &[std::path::PathBuf]) -
         }
     }
 
+    // Layer 1b: the jump chain. Without this the doctor can only say "no
+    // answer"; with the chain you know *which* hop gives out — and that is
+    // usually the only thing you want to know.
+    let chain = match crate::proxy::parse_chain(host.proxy_jump.as_deref().unwrap_or_default()) {
+        Ok(chain) => chain,
+        Err(reason) => {
+            // ssh refuses the whole file over this, so there is nothing left
+            // to test — and no reason to need the network to say it.
+            out.push(Finding::new(
+                Level::Fail,
+                &subject,
+                format!("ProxyJump: {reason} — ssh refuses this whole config over it"),
+            ));
+            return out;
+        }
+    };
+
     if opts.offline {
         return out;
     }
 
-    // Layer 1b: the jump chain. Without this the doctor can only say "no
-    // answer"; with the chain you know *which* hop gives out — and that is
-    // usually the only thing you want to know.
-    let chain = host
-        .proxy_jump
-        .as_deref()
-        .map(crate::proxy::parse_chain)
-        .unwrap_or_default();
     if !chain.is_empty() {
         for (i, hop) in chain.iter().enumerate() {
             // A hop may be an alias from your own config. Then *those*
@@ -1013,5 +1022,23 @@ mod tests {
             ),
             Login::Denied
         );
+    }
+
+    #[test]
+    fn a_jump_port_ssh_refuses_is_named_before_any_network() {
+        let original = "Host a\n  HostName a.nl\n  ProxyJump 127.0.0.1:99999\n";
+        let f = run(
+            &crate::parser::parse(original),
+            original,
+            &Options {
+                offline: true,
+                ..Default::default()
+            },
+        );
+        let found = f
+            .iter()
+            .find(|x| x.subject == "a" && x.level == Level::Fail && x.message.contains("ProxyJump"))
+            .unwrap_or_else(|| panic!("not reported: {f:?}"));
+        assert!(found.message.contains("99999"), "got {}", found.message);
     }
 }

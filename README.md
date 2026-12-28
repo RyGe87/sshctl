@@ -243,7 +243,8 @@ Three layers, each one only if the previous one succeeded. That way a dead host
 costs one timeout and not three.
 
 1. **The file** — does the key exist, are the permissions not too wide, is the
-   public half present, is there a passphrase on it.
+   public half present, is there a passphrase on it. And a port in `ProxyJump`
+   that ssh would refuse, because over that it refuses the whole config.
 2. **The network** — does the hostname resolve, does the port answer.
 3. **The login** — does the host really accept this key.
 

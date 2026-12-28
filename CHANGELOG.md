@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- An IPv6 address with a port is shown as `[::1]:2222`, not as `::1:2222`.
+- A port in `ProxyJump` that cannot be one (`bastion:99999`) is named by the
+  doctor, and by the scan in the terminal UI. It used to be dropped, and the
+  doctor went on to blame port 22. A hop written as `ssh://…` is understood.
+
 ## 0.4.0 — 2026-08-01
 
 - Zero dependencies, everywhere: the terminal UI draws itself (raw mode

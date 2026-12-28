@@ -876,12 +876,15 @@ impl App {
 
     fn scan(&mut self, input: &str) {
         let input = input.trim().to_string();
-        let (host, port) = match proxy::parse_chain(&input).into_iter().next() {
-            Some(hop) => (hop.host, hop.port.unwrap_or(22)),
-            None => (input.clone(), 22),
-        };
-        match known::scan(&host, port) {
-            Ok(r) => {
+        let scanned = proxy::parse_chain(&input).and_then(|chain| {
+            let (host, port) = match chain.into_iter().next() {
+                Some(hop) => (hop.host, hop.port.unwrap_or(22)),
+                None => (input.clone(), 22),
+            };
+            known::scan(&host, port).map(|r| (host, r))
+        });
+        match scanned {
+            Ok((host, r)) => {
                 self.scan_result = r
                     .into_iter()
                     .map(|(name, kind, line)| Scanned {
@@ -1981,18 +1984,19 @@ fn overview_lines(app: &App) -> Vec<Line<'static>> {
     ));
     out.push(row("Port", &value("port"), origin("port").as_ref()));
     let jump = value("proxyjump");
-    let chain = proxy::parse_chain(&jump);
-    if chain.is_empty() {
-        out.push(row("Which way", "direct", None));
-    } else {
-        let mut way = String::from("you");
-        for hop in &chain {
+    match proxy::parse_chain(&jump) {
+        Ok(chain) if chain.is_empty() => out.push(row("Which way", "direct", None)),
+        Ok(chain) => {
+            let mut way = String::from("you");
+            for hop in &chain {
+                way.push_str(" -> ");
+                way.push_str(&hop.label());
+            }
             way.push_str(" -> ");
-            way.push_str(&hop.label());
+            way.push_str(&host.alias);
+            out.push(row("Which way", &way, None));
         }
-        way.push_str(" -> ");
-        way.push_str(&host.alias);
-        out.push(row("Which way", &way, None));
+        Err(reason) => out.push(row("Which way", &reason, None)),
     }
     out.push(Line::default());
     out.push(header("3 WHO AM I"));

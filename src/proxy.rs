@@ -24,20 +24,23 @@ impl Hop {
             s.push_str(u);
             s.push('@');
         }
-        s.push_str(&self.host);
-        if let Some(p) = self.port {
-            s.push_str(&format!(":{p}"));
+        match self.port {
+            // Without brackets the port reads as the tail of the address.
+            Some(p) if self.host.contains(':') => s.push_str(&format!("[{}]:{p}", self.host)),
+            Some(p) => s.push_str(&format!("{}:{p}", self.host)),
+            None => s.push_str(&self.host),
         }
         s
     }
 }
 
 /// Reads the value of `ProxyJump`. `none` explicitly means: no jump, not even
-/// if a more general block does set one.
-pub fn parse_chain(value: &str) -> Vec<Hop> {
+/// if a more general block does set one. An error names the port that ssh
+/// would refuse.
+pub fn parse_chain(value: &str) -> Result<Vec<Hop>, String> {
     let value = value.trim();
     if value.is_empty() || value.eq_ignore_ascii_case("none") {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     value
         .split(',')
@@ -47,41 +50,39 @@ pub fn parse_chain(value: &str) -> Vec<Hop> {
         .collect()
 }
 
-fn parse_hop(s: &str) -> Hop {
-    let (user, rest) = match s.rsplit_once('@') {
+fn parse_hop(s: &str) -> Result<Hop, String> {
+    // ssh takes the same thing as a URI too; its colon is not the port's.
+    let typed = s.strip_prefix("ssh://").unwrap_or(s);
+    let (user, rest) = match typed.rsplit_once('@') {
         Some((u, r)) => (Some(u.to_string()), r),
-        None => (None, s),
+        None => (None, typed),
     };
     // IPv6 in square brackets: [::1]:2222
-    if let Some(end) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-        let port = end.1.strip_prefix(':').and_then(|p| p.parse().ok());
-        return Hop {
-            user,
-            host: end.0.to_string(),
-            port,
+    let (host, port) =
+        if let Some((host, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            (host, after.strip_prefix(':'))
+        } else if rest.matches(':').count() == 1 {
+            // Only split on exactly one colon: more of them means an IPv6 address
+            // without brackets, and by definition that cannot carry a port.
+            rest.split_once(':')
+                .map_or((rest, None), |(h, p)| (h, Some(p)))
+        } else {
+            (rest, None)
         };
-    }
-    // Only split on exactly one colon: more of them means an IPv6 address
-    // without brackets, and by definition that cannot carry a port.
-    if rest.matches(':').count() != 1 {
-        return Hop {
-            user,
-            host: rest.to_string(),
-            port: None,
-        };
-    }
-    match rest.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => Hop {
-            user,
-            host: h.to_string(),
-            port: p.parse().ok(),
+    // An empty port is no port, to ssh as well; any other that is not a
+    // number from 1 to 65535 makes ssh refuse the value.
+    let port = match port {
+        None | Some("") => None,
+        Some(p) => match p.parse() {
+            Ok(n) if n > 0 => Some(n),
+            _ => return Err(format!("'{p}' in '{s}' is not a port (1-65535)")),
         },
-        _ => Hop {
-            user,
-            host: rest.to_string(),
-            port: None,
-        },
-    }
+    };
+    Ok(Hop {
+        user,
+        host: host.to_string(),
+        port,
+    })
 }
 
 #[cfg(test)]
@@ -90,7 +91,7 @@ mod tests {
 
     #[test]
     fn a_single_hop() {
-        let c = parse_chain("bastion");
+        let c = parse_chain("bastion").unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].host, "bastion");
         assert_eq!(c[0].user, None);
@@ -99,7 +100,7 @@ mod tests {
 
     #[test]
     fn several_hops_in_order() {
-        let c = parse_chain("first, second ,third");
+        let c = parse_chain("first, second ,third").unwrap();
         assert_eq!(
             c.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(),
             vec!["first", "second", "third"]
@@ -108,7 +109,7 @@ mod tests {
 
     #[test]
     fn user_and_port() {
-        let c = parse_chain("admin@bastion.example:2222");
+        let c = parse_chain("admin@bastion.example:2222").unwrap();
         assert_eq!(c[0].user.as_deref(), Some("admin"));
         assert_eq!(c[0].host, "bastion.example");
         assert_eq!(c[0].port, Some(2222));
@@ -117,14 +118,14 @@ mod tests {
 
     #[test]
     fn none_explicitly_means_no_jump() {
-        assert!(parse_chain("none").is_empty());
-        assert!(parse_chain("NONE").is_empty());
-        assert!(parse_chain("").is_empty());
+        assert!(parse_chain("none").unwrap().is_empty());
+        assert!(parse_chain("NONE").unwrap().is_empty());
+        assert!(parse_chain("").unwrap().is_empty());
     }
 
     #[test]
     fn ipv6_in_square_brackets() {
-        let c = parse_chain("[2001:db8::1]:2222");
+        let c = parse_chain("[2001:db8::1]:2222").unwrap();
         assert_eq!(c[0].host, "2001:db8::1");
         assert_eq!(c[0].port, Some(2222));
     }
@@ -132,8 +133,39 @@ mod tests {
     #[test]
     fn a_colon_without_digits_is_not_a_port() {
         // An IPv6 address without brackets has no port.
-        let c = parse_chain("2001:db8::1");
+        let c = parse_chain("2001:db8::1").unwrap();
         assert_eq!(c[0].port, None);
         assert!(c[0].host.contains("db8"));
+    }
+
+    #[test]
+    fn a_label_puts_the_brackets_back_around_ipv6() {
+        // Without them `::1:2222` reads as one longer address.
+        for typed in ["[2001:db8::1]:2222", "root@[::1]:22", "2001:db8::1"] {
+            assert_eq!(parse_chain(typed).unwrap()[0].label(), typed);
+        }
+    }
+
+    #[test]
+    fn a_uri_is_a_hop_like_any_other() {
+        let c = parse_chain("ssh://bastion,ssh://root@jump2:2222").unwrap();
+        assert_eq!(c[0].label(), "bastion");
+        assert_eq!(c[1].label(), "root@jump2:2222");
+    }
+
+    #[test]
+    fn a_port_ssh_refuses_is_an_error_and_not_port_22() {
+        for (typed, part) in [
+            ("127.0.0.1:99999", "'99999'"),
+            ("ok,bastion:0", "'0'"),
+            ("bastion:ssh", "'ssh'"),
+            ("[::1]:70000", "'70000'"),
+        ] {
+            let e = parse_chain(typed).expect_err(typed);
+            assert!(e.contains(part), "got {e}");
+        }
+        // An empty port is no port, to ssh as well.
+        assert_eq!(parse_chain("bastion:").unwrap()[0].port, None);
+        assert_eq!(parse_chain("bastion:").unwrap()[0].host, "bastion");
     }
 }
