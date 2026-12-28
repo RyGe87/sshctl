@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-28
 
 - An IPv6 address with a port is shown as `[::1]:2222`, not as `::1:2222`.
 - A port in `ProxyJump` that cannot be one (`bastion:99999`) is named by the
   doctor, and by the scan in the terminal UI. It used to be dropped, and the
   doctor went on to blame port 22. A hop written as `ssh://…` is understood.
+  For who uses sshctl as a library: `proxy::parse_chain` returns a `Result`.
 - In the terminal UI, keys after a broken-off escape sequence or a stray byte
   are no longer lost or read as letters, and F1 to F5 on the bare Linux console
   no longer type A to E.
