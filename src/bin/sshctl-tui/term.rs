@@ -821,6 +821,19 @@ fn parse_escape(buf: &[u8]) -> Parsed {
             // CSI: parameters, then one final byte in @..~.
             let mut i = 2;
             while let Some(b) = buf.get(i) {
+                // A new escape: whatever this was, it broke off here.
+                if *b == 0x1b {
+                    return Parsed::Skip(i);
+                }
+                // The bare Linux console spells F1 to F5 as `ESC [ [` and one
+                // letter, which is not a key of its own.
+                if i == 2 && *b == b'[' {
+                    return match buf.get(3) {
+                        None => Parsed::Prefix,
+                        Some(0x1b) => Parsed::Skip(3),
+                        Some(_) => Parsed::Skip(4),
+                    };
+                }
                 if (0x40..=0x7e).contains(b) {
                     return match csi_key(*b, &buf[2..i]) {
                         Some(event) => Parsed::Key(event, i + 1),
@@ -842,6 +855,7 @@ fn parse_escape(buf: &[u8]) -> Parsed {
                 b'D' => KeyCode::Left,
                 b'H' => KeyCode::Home,
                 b'F' => KeyCode::End,
+                0x1b => return Parsed::Skip(2),
                 _ => return Parsed::Skip(3),
             };
             Parsed::Key(key(code), 3)
@@ -927,6 +941,11 @@ fn parse_utf8(buf: &[u8]) -> Parsed {
         b if b & 0b1111_1000 == 0b1111_0000 => 4,
         _ => return Parsed::Skip(1),
     };
+    // A byte that cannot belong to this character is a key of its own; only
+    // the stray one before it goes.
+    if buf[1..].iter().take(len - 1).any(|b| b & 0xc0 != 0x80) {
+        return Parsed::Skip(1);
+    }
     if buf.len() < len {
         return Parsed::Prefix;
     }
@@ -1146,6 +1165,31 @@ mod tests {
     #[test]
     fn an_unknown_sequence_does_not_eat_the_key_after_it() {
         assert_eq!(keys(b"\x1b[99~q", false), vec![key(KeyCode::Char('q'))]);
+    }
+
+    #[test]
+    fn an_escape_breaks_off_the_sequence_before_it() {
+        assert_eq!(keys(b"\x1b[\x1b[A", true), vec![key(KeyCode::Up)]);
+        assert_eq!(keys(b"\x1b[1;\x1b[A", true), vec![key(KeyCode::Up)]);
+        assert_eq!(keys(b"\x1bO\x1b[A", true), vec![key(KeyCode::Up)]);
+        assert_eq!(keys(b"\x1b[[\x1b[A", true), vec![key(KeyCode::Up)]);
+    }
+
+    /// The bare Linux console spells F1 to F5 as `ESC [ [ A` to `E`.
+    #[test]
+    fn function_keys_of_the_linux_console_type_no_letter() {
+        assert_eq!(
+            keys(b"\x1b[[A\x1b[[Eq", true),
+            vec![key(KeyCode::Char('q'))]
+        );
+        assert_eq!(keys(b"\x1b[[", false), vec![]);
+    }
+
+    #[test]
+    fn a_stray_utf8_byte_does_not_eat_the_keys_after_it() {
+        assert_eq!(keys(b"\xf0q", true), vec![key(KeyCode::Char('q'))]);
+        assert_eq!(keys(b"\xe9\x1b[A", true), vec![key(KeyCode::Up)]);
+        assert_eq!(keys(b"\xe2\x82q", false), vec![key(KeyCode::Char('q'))]);
     }
 
     #[test]

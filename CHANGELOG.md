@@ -6,6 +6,9 @@
 - A port in `ProxyJump` that cannot be one (`bastion:99999`) is named by the
   doctor, and by the scan in the terminal UI. It used to be dropped, and the
   doctor went on to blame port 22. A hop written as `ssh://…` is understood.
+- In the terminal UI, keys after a broken-off escape sequence or a stray byte
+  are no longer lost or read as letters, and F1 to F5 on the bare Linux console
+  no longer type A to E.
 
 ## 0.4.0 — 2026-08-01
 
