@@ -671,7 +671,7 @@ fn cmd_add(
     });
 
     let count = source.hosts.len();
-    write_out(&generate::render(&source), count)?;
+    let _ = write_out(&generate::render(&source), count)?;
 
     if generate_key {
         let pubkey =
