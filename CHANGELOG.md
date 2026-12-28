@@ -13,6 +13,8 @@
   instead of sent to the terminal, and so are the characters that turn the
   reading direction (as `�`). Wide characters and accents take the cells they
   really take, so the borders stay straight.
+- A word that ends exactly at the edge stays on its row instead of moving to
+  the next, and wrapping measures cells, so wide text stays inside its box.
 
 ## 0.4.0 — 2026-08-01
 

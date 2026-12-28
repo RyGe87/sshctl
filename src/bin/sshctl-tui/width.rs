@@ -62,7 +62,7 @@ pub fn char_width(c: char) -> usize {
 /// A variation selector after a symbol is what turns "✂" into an emoji, and
 /// with it the terminal switches to two cells — so the selector is not merely
 /// zero width, it widens what came before.
-fn glyphs(s: &str) -> impl Iterator<Item = (&str, usize)> {
+pub fn glyphs(s: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut rest = s;
     std::iter::from_fn(move || {
         let first = rest.chars().next()?;

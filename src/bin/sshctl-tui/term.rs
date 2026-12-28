@@ -111,6 +111,11 @@ impl Style {
         }
     }
 
+    /// Whether a space in this style is something you see, the way a caret is.
+    fn shows_on_a_space(self) -> bool {
+        self.bg.is_some() || self.modifiers.contains(Modifier::REVERSED)
+    }
+
     fn sgr(self) -> String {
         let mut codes: Vec<&str> = vec!["0"];
         if self.modifiers.contains(Modifier::BOLD) {
@@ -402,8 +407,9 @@ fn flatten(line: &Line) -> Vec<(char, Style)> {
         .collect()
 }
 
-/// Breaks a flattened line into rows of at most `width`, preferring to break
-/// after the last space that still fits.
+/// Breaks a flattened line into rows of at most `width` cells, preferring to
+/// break after the last space that still fits. A word that ends exactly at the
+/// edge stays on its row; the space after it is dropped.
 fn wrap_chars(chars: &[(char, Style)], width: usize) -> Vec<Vec<(char, Style)>> {
     if width == 0 {
         return vec![Vec::new()];
@@ -413,17 +419,40 @@ fn wrap_chars(chars: &[(char, Style)], width: usize) -> Vec<Vec<(char, Style)>> 
     }
     let mut rows = Vec::new();
     let mut rest = chars;
-    while rest.len() > width {
-        let cut = rest[..=width - 1]
-            .iter()
-            .rposition(|(c, _)| *c == ' ')
-            .map(|i| i + 1)
-            .unwrap_or(width);
+    while !rest.is_empty() {
+        let fits = fitting(rest, width);
+        let (cut, next) = match rest.get(fits) {
+            None => (fits, fits),
+            Some((' ', style)) if !style.shows_on_a_space() => (fits, fits + 1),
+            Some(_) => {
+                let cut = rest[..fits]
+                    .iter()
+                    .rposition(|(c, _)| *c == ' ')
+                    .map(|i| i + 1)
+                    .unwrap_or(fits);
+                (cut, cut)
+            }
+        };
         rows.push(rest[..cut].to_vec());
-        rest = &rest[cut..];
+        rest = &rest[next..];
     }
-    rows.push(rest.to_vec());
     rows
+}
+
+/// How many of these characters fit in `width` cells: always at least one, and
+/// never a character without the marks that ride on it.
+fn fitting(chars: &[(char, Style)], width: usize) -> usize {
+    let text: String = chars.iter().map(|(c, _)| c).collect();
+    let mut count = 0;
+    let mut used = 0;
+    for (glyph, w) in crate::width::glyphs(&text) {
+        if used + w > width && count > 0 {
+            break;
+        }
+        count += glyph.chars().count();
+        used += w;
+    }
+    count
 }
 
 /// Wraps plain text the way paragraphs wrap, and hands back the rows as
@@ -1404,6 +1433,41 @@ mod tests {
         assert_eq!(row, "┌T─────────┐");
         assert_eq!(frame.cells[13].ch, 'h');
         assert_eq!(frame.cells[14].ch, 'i');
+    }
+
+    #[test]
+    fn a_word_that_fits_exactly_stays_on_its_row() {
+        assert_eq!(wrap_text("one two three", 7), vec!["one two", "three"]);
+        assert_eq!(wrap_text("abcdefg hij", 7), vec!["abcdefg", "hij"]);
+        // Nothing is left to say on a row of its own.
+        assert_eq!(wrap_text("one two ", 7), vec!["one two"]);
+        assert_eq!(wrap_text("one two", 7), vec!["one two"]);
+    }
+
+    /// The caret at the end of a field is a reversed space. It may not be the
+    /// space a row drops.
+    #[test]
+    fn wrapping_never_drops_the_caret() {
+        let caret = Style::new().add_modifier(Modifier::REVERSED);
+        let line = Line::from(vec![Span::raw("one two"), Span::styled(" ", caret)]);
+        let rows = wrap_chars(&flatten(&line), 7);
+        assert!(rows.iter().flatten().any(|(_, style)| *style == caret));
+        assert!(rows.iter().all(|row| row.len() <= 7));
+    }
+
+    #[test]
+    fn wrapping_measures_cells_and_not_characters() {
+        assert_eq!(wrap_text("中文中文中文", 4), vec!["中文", "中文", "中文"]);
+        assert_eq!(wrap_text("中文中", 3), vec!["中", "文", "中"]);
+        assert_eq!(wrap_text("a 中文 b", 6), vec!["a 中文", "b"]);
+        // An accent takes no cell, and stays with its letter.
+        assert_eq!(wrap_text("cafe\u{301}bar", 4), vec!["cafe\u{301}", "bar"]);
+        assert_eq!(
+            wrap_text("✂\u{fe0f}✂\u{fe0f}", 3),
+            vec!["✂\u{fe0f}", "✂\u{fe0f}"]
+        );
+        // Too narrow for even one character, and still it ends.
+        assert_eq!(wrap_text("中文", 1), vec!["中", "文"]);
     }
 
     /// Host names land in titles, and not every character is one cell wide: a
